@@ -1,0 +1,72 @@
+# Register a Windows Scheduled Task to run capture at 5 AM and 5 PM (local time).
+#   npm run schedule:install
+# or:
+#   powershell -ExecutionPolicy Bypass -File scripts\install-scheduler.ps1
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$taskName = "FSJobCapture_5am5pm"
+$legacyTaskNames = @(
+  "FSJobCapture_Every6Hours",
+  "FSJobCapture_Every12Hours",
+  "FSJobCapture_Every8Hours"
+)
+
+$nodeCandidates = @(
+  "$env:LOCALAPPDATA\nvm\v20.12.2\node.exe",
+  "$env:LOCALAPPDATA\nvm\v20.19.0\node.exe",
+  "$env:ProgramFiles\nodejs\node.exe"
+)
+$cmd = Get-Command node -ErrorAction SilentlyContinue
+if ($cmd) { $nodeCandidates += $cmd.Source }
+
+$nodeExe = $nodeCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if (-not $nodeExe) {
+  throw "node.exe not found. Install Node 20 / nvm first."
+}
+
+Write-Host "Using node: $nodeExe"
+Write-Host "Working dir: $root"
+
+$action = New-ScheduledTaskAction `
+  -Execute $nodeExe `
+  -Argument "src\capture.js" `
+  -WorkingDirectory $root
+
+# Fixed local times matching CRON_SCHEDULE=0 5,17 * * * (5 AM, 5 PM).
+# -Daily = every calendar day, including weekends (no weekday filter).
+$trigger5am = New-ScheduledTaskTrigger -Daily -At "5:00AM"
+$trigger5pm = New-ScheduledTaskTrigger -Daily -At "5:00PM"
+
+$settings = New-ScheduledTaskSettingsSet `
+  -AllowStartIfOnBatteries `
+  -DontStopIfGoingOnBatteries `
+  -StartWhenAvailable `
+  -MultipleInstances IgnoreNew
+
+# Run whether the user is logged on or not (S4U = no stored password needed).
+$principal = New-ScheduledTaskPrincipal `
+  -UserId "$env:USERDOMAIN\$env:USERNAME" `
+  -LogonType S4U `
+  -RunLevel Limited
+
+Register-ScheduledTask `
+  -TaskName $taskName `
+  -Action $action `
+  -Trigger @($trigger5am, $trigger5pm) `
+  -Settings $settings `
+  -Principal $principal `
+  -Description "Capture remote Full Stack jobs at 5 AM and 5 PM every day including weekends (local)" `
+  -Force | Out-Null
+
+foreach ($legacyTaskName in $legacyTaskNames) {
+  $legacy = Get-ScheduledTask -TaskName $legacyTaskName -ErrorAction SilentlyContinue
+  if ($legacy) {
+    Unregister-ScheduledTask -TaskName $legacyTaskName -Confirm:$false
+    Write-Host "Removed legacy task '$legacyTaskName'."
+  }
+}
+
+Write-Host "Scheduled task '$taskName' installed (5 AM and 5 PM local, every day)."
+Write-Host "Run now:  Start-ScheduledTask -TaskName '$taskName'"
+Write-Host "JobRight: use Chrome extension + API autostart (npm run schedule:api)"
